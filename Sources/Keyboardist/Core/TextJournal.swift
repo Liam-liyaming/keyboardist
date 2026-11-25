@@ -88,9 +88,12 @@ enum TextJournal {
 
     /// 追加一段新输入出来的文字
     static func append(_ text: String, app: String, at date: Date = Date()) {
-        guard isEnabled else { return }
+        guard isEnabled else { HaloOverlay.log("journal: disabled"); return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed.count <= 4000 else { return }
+        guard !trimmed.isEmpty, trimmed.count <= 4000 else {
+            HaloOverlay.log("journal: skipped empty/too-long (\(text.count))")
+            return
+        }
 
         let day = Self.dayKey(date)
         var entries = load(day: day)
@@ -104,6 +107,7 @@ enum TextJournal {
             entries.append(Entry(t: date, app: app, text: trimmed))
         }
         save(entries, day: day)
+        HaloOverlay.log("journal: +\(trimmed.count) chars app=\(app) entries=\(entries.count)")
     }
 
     static func entries(for day: String) -> [Entry] {
