@@ -160,6 +160,14 @@ final class Engine {
                 // 完全读不到焦点（微信这类不响应 AX 的 App）：无法验证，按提交处理。
                 // 代价是这类 App 里任何回车都会出光，但总比主流聊天软件里完全没反应好。
                 if !context.hasFocus {
+                    // 这类 App 读不到任何文本，只能靠按键序列判断：
+                    //   字母 + 紧接着回车 → 大概率是输入法在确认（上屏），跳过
+                    //   其他（停顿过、或前一个键不是字母）→ 当提交
+                    let quickAfterLetter = Engine.letterKeyCodes.contains(previousKeyCode) && interval < 1.0
+                    if quickAfterLetter {
+                        HaloOverlay.log(String(format: "enter skipped: no-AX + letter→enter (gap %.2fs)  %@", interval, tag))
+                        return
+                    }
                     onEnterPrepare?()
                     HaloOverlay.log("enter: no AX focus, assume submit  \(tag)")
                     DispatchQueue.main.async { [weak self] in self?.onEnter?() }
