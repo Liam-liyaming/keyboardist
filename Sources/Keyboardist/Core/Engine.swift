@@ -145,8 +145,15 @@ final class Engine {
         //
         // 必须**同步**判断：异步查的时候按键已经被应用处理完，组合态已经结束了。
         if code == 36 {
-            let appName = ActiveWindow.frontmostApp()?.name ?? "?"
+            let front = ActiveWindow.frontmostApp()
+            let appName = front?.name ?? "?"
             let tag = "app=\(appName) prevKey=\(previousKeyCode)"
+
+            // 用户在设置里关掉了这个 App
+            if !HaloApps.isEnabled(front?.id) {
+                HaloOverlay.log("enter skipped: app disabled  \(tag)")
+                return
+            }
             let context = meter.enterContext()
             // 组合态必须和当前 App 对得上，否则是上一个 App 的残留
             let staleOK = meter.lastComposingApp == appName

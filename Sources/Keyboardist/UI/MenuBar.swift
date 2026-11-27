@@ -14,6 +14,7 @@ final class MenuBarController: NSObject {
     private var songItem: NSMenuItem!
     private var screenItem: NSMenuItem!
     private let journal = JournalViewer()
+    private let haloAppsWindow = HaloAppsWindow()
     private var activeApp: String = "-"
     private var glowItem: NSMenuItem!
     private var pauseItem: NSMenuItem!
@@ -83,6 +84,10 @@ final class MenuBarController: NSObject {
             item.representedObject = key
             haloMenu.addItem(item)
         }
+        let haloAppsItem = NSMenuItem(title: "冲击波适用应用…", action: #selector(showHaloApps), keyEquivalent: "")
+        haloAppsItem.target = self
+        menu.addItem(haloAppsItem)
+
         let haloRoot = NSMenuItem(title: "冲击波强度", action: nil, keyEquivalent: "")
         haloRoot.submenu = haloMenu
         menu.addItem(haloRoot)
@@ -210,6 +215,13 @@ final class MenuBarController: NSObject {
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 }
             }
+        }
+    }
+
+    @objc private func showHaloApps() {
+        haloAppsWindow.show { [weak self] in
+            guard let self else { return [] }
+            return self.engine.record.apps.map { (id: $0.key, name: $0.value.name) }
         }
     }
 
