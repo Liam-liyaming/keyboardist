@@ -6,27 +6,65 @@
 <style>
   :root { color-scheme: dark; }
   * { margin: 0; padding: 0; box-sizing: border-box; }
-  html, body { height: 100%; background: #080a0f; overflow: hidden; }
+  html, body { height: 100%; background: #080a0f; overflow: hidden; font-family: -apple-system, "PingFang SC", sans-serif; }
   canvas { display: block; width: 100vw; height: 100vh; }
+
   #hint {
-    position: fixed; left: 28px; bottom: 22px;
-    font: 12px/1.6 -apple-system, "PingFang SC", sans-serif;
-    color: rgba(150,162,180,0.45);
+    position: fixed; left: 28px; bottom: 40px;
+    font-size: 12px; line-height: 1.6;
+    color: rgba(150,162,180,0.40);
     pointer-events: none; letter-spacing: 0.02em;
     transition: opacity .6s;
   }
+
   #status {
     position: fixed; left: 28px; top: 24px;
     font: 11px/1.6 ui-monospace, "SF Mono", monospace;
-    color: rgba(120,132,150,0.5); letter-spacing: .06em;
+    color: rgba(120,132,150,0.50); letter-spacing: .06em;
     pointer-events: none;
   }
+
+  #panel {
+    position: fixed; right: 18px; top: 18px;
+    width: 268px; padding: 14px 14px 10px;
+    background: rgba(16,20,28,0.86);
+    border: 1px solid rgba(255,255,255,0.07);
+    border-radius: 12px;
+    backdrop-filter: blur(18px);
+    box-shadow: 0 18px 40px -18px rgba(0,0,0,0.8);
+  }
+  #panel .row {
+    display: grid;
+    grid-template-columns: 66px 1fr 56px;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 9px;
+  }
+  #panel .name { font-size: 11px; color: rgba(190,200,214,0.72); letter-spacing: .01em; }
+  #panel .val  { font: 10px ui-monospace, "SF Mono", monospace; color: rgba(140,152,170,0.85); text-align: right; }
+  #panel input[type=range] {
+    -webkit-appearance: none; height: 3px; border-radius: 2px;
+    background: rgba(255,255,255,0.10); outline: none;
+  }
+  #panel input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 11px; height: 11px; border-radius: 50%;
+    background: #8fb4ff; box-shadow: 0 0 8px rgba(120,160,255,0.7); cursor: pointer;
+  }
+  #panel button {
+    width: 100%; margin-top: 4px; padding: 6px 0;
+    font-size: 11px; color: rgba(190,200,214,0.8);
+    background: rgba(255,255,255,0.06);
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 7px; cursor: pointer;
+  }
+  #panel button:hover { background: rgba(255,255,255,0.10); }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="status"></div>
-<div id="hint">随便打个字试试 · 停手它会慢慢安静下来</div>
+<div id="hint">随便打个字试试 · 停手 1~2 秒它应该回到"直的、微微呼吸"</div>
+<div id="panel"></div>
 <div id="dump" style="display:none"></div>
 <script src="string.js"></script>
 </body>

@@ -1,20 +1,53 @@
 /*
  * 键盘手 · 弦
  *
- * 一条一直在呼吸的弦，被击键拨动。
- *   * 物理：一维波动方程（相邻点耦合 + 回正力 + 阻尼），两端固定
- *   * 静止态：极低频正弦漂移，亮度压到几乎看不见
- *   * 击键：在对应横坐标注入横向速度，波向两侧传播、在边缘反射
- *   * 能量池：连续击键抬高整体张力与亮度，停手后缓慢泄压
+ * 一条绷紧的弦。物理用一维波动方程：
+ *     aᵢ = tension·(yᵢ₋₁ + yᵢ₊₁ - 2yᵢ) - restore·yᵢ - damping·vᵢ
+ *
+ * 四个参数决定"手感"：
+ *   tension  张力 —— 决定波速：越大跑得越快
+ *   restore  回正 —— 把弦拉回直线的力：越大越"绷紧"，越不会残留弯曲
+ *   damping  阻尼 —— 能量的消耗：越大停得越快
+ *   breath   呼吸 —— 静止时的微动态幅度
+ *
+ * 目标状态：拨完 1.2 秒内回到"直的、微微呼吸"的初始态。
  */
 
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
 const statusEl = document.getElementById('status');
 const hintEl = document.getElementById('hint');
+const panelEl = document.getElementById('panel');
 
 const params = new URLSearchParams(location.search);
 const SHOT = params.has('shot') ? parseFloat(params.get('shot')) : null;
+
+/* ---------------- 可调参数 ---------------- */
+const P = {
+  tension:    1.05,   // 张力（波速）
+  restore:    0.010,  // 回正（绷紧程度）
+  damping:    0.030,  // 阻尼（衰减速度）
+  pluck:      95,     // 单键注入强度
+  breath:     0.10,   // 静止呼吸幅度
+  breathRate: 0.55,   // 呼吸速度
+  lit:        1.00,   // 整体亮度
+  bloom:      1.00,   // 辉光强度
+  afterglow:  0.65,   // 余晖时长（秒）
+  rise:       0.14,   // 弦距底边（占屏高比例）
+};
+
+const SCHEMA = [
+  ['tension',    '张力',       0.30, 2.00, 0.01],
+  ['restore',    '回正（绷紧）', 0.001, 0.040, 0.001],
+  ['damping',    '阻尼',       0.005, 0.120, 0.001],
+  ['pluck',      '拨动强度',    20,   220,   1],
+  ['breath',     '呼吸幅度',    0,    0.40,  0.01],
+  ['breathRate', '呼吸速度',    0.05, 2.00,  0.01],
+  ['lit',        '亮度',       0.20, 2.00,  0.01],
+  ['bloom',      '辉光',       0.00, 2.00,  0.01],
+  ['afterglow',  '余晖时长',    0.10, 2.00,  0.01],
+  ['rise',       '弦高',       0.05, 0.35,  0.005],
+];
 
 /* ---------------- 调色板（Aurora） ---------------- */
 const PALETTE = [
@@ -29,23 +62,19 @@ function paletteAt(u) {
   const i = Math.min(PALETTE.length - 2, Math.floor(x));
   const f = x - i;
   const a = PALETTE[i], b = PALETTE[i + 1];
-  return [
-    a[0] + (b[0] - a[0]) * f,
-    a[1] + (b[1] - a[1]) * f,
-    a[2] + (b[2] - a[2]) * f,
-  ];
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f];
 }
 
 /* ---------------- 弦 ---------------- */
-const N = 220;              // 采样点
+const N = 220;
 let W = 0, H = 0, DPR = 1;
-let baseY = 0;              // 静止高度
-let y = new Float32Array(N);    // 位移（向上为正）
-let v = new Float32Array(N);    // 速度
+let baseY = 0;
+const y = new Float32Array(N);
+const v = new Float32Array(N);
 let energy = 0;
-let afterglows = [];                 // 能量池 0..1
-let lastPluck = -99;
 let t = 0;
+let lastPluck = -99;
+let afterglows = [];
 
 function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, 2);
@@ -54,11 +83,10 @@ function resize() {
   canvas.width = Math.round(W * DPR);
   canvas.height = Math.round(H * DPR);
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-  baseY = H - Math.max(84, H * 0.14);
+  baseY = H - Math.max(70, H * P.rise);
 }
 
 /* ---------------- 击键 ---------------- */
-// macOS 键位横坐标（简化：a–z / 数字 / 空格）
 const KEY_X = {};
 'asdfghjkl'.split('').forEach((k, i) => KEY_X[k] = 0.06 + i * 0.10);
 'qwertyuiop'.split('').forEach((k, i) => KEY_X[k] = 0.08 + i * 0.095);
@@ -67,41 +95,38 @@ KEY_X[' '] = 0.5;
 
 function pluck(at, strength) {
   const i = Math.max(2, Math.min(N - 3, Math.round(at * (N - 1))));
-  const s = strength * 1.0;
-  v[i] += s * 110;
-  v[i - 1] += s * 48;
-  v[i + 1] += s * 48;
-  v[i - 2] += s * 6;
-  v[i + 2] += s * 6;
+  const s = strength * P.pluck / 95;
+  v[i]     += s;
+  v[i - 1] += s * 0.45;
+  v[i + 1] += s * 0.45;
+  v[i - 2] += s * 0.18;
+  v[i + 2] += s * 0.18;
+
   lastPluck = t;
+  energy = Math.min(1, energy + 0.16 * strength);
   afterglows.push({ x: at, born: t, strength: Math.min(1, strength) });
   if (afterglows.length > 24) afterglows.shift();
-  energy = Math.min(1, energy + 0.16 * strength);
 }
 
-/* ---------------- 物理步进 ---------------- */
+/* ---------------- 物理 ---------------- */
 function step(dt) {
   t += dt;
+  energy *= Math.pow(0.5, dt);
 
-  const idle = t - lastPluck;
-  energy *= Math.pow(0.55, dt);          // 能量自然衰减
-  if (idle < 0.6) energy = Math.max(energy, 0.35);
-
-  // 静止时的呼吸：极低幅度的行波，让弦"活着"
-  const breath = idle > 2.5 ? 1 : Math.max(0, 1 - (2.5 - idle) / 2.5);
-  const ambient = (0.06 + 0.10 * energy) * (idle > 30 ? 0.35 : 1);
-
-  const tension = 0.86;
-  const restore = 0.0022;
-  const damping = 0.006;
+  const tension = P.tension;
+  const restore = P.restore;
+  const damping = P.damping;
 
   for (let i = 1; i < N - 1; i++) {
     const lap = y[i - 1] + y[i + 1] - 2 * y[i];
     v[i] += (lap * tension - y[i] * restore) * dt * 60;
     v[i] *= 1 - damping * dt * 60;
-    // 呼吸：沿 x 缓慢推进的低频波
-    v[i] += Math.sin(t * 0.55 - i * 0.045) * ambient * dt * 60 * 0.35 * breath;
+    // 静止时的微动态：始终存在，和打字无关
+    v[i] += Math.sin(t * P.breathRate - i * 0.045) * P.breath * dt * 60 * 0.5;
     y[i] += v[i] * dt;
+
+    // 完全静止时归零，避免长时间累积出静态弯曲
+    if (Math.abs(y[i]) < 0.02 && Math.abs(v[i]) < 0.06) { y[i] = 0; v[i] = 0; }
   }
   y[0] = 0; y[N - 1] = 0;
   v[0] = 0; v[N - 1] = 0;
@@ -111,16 +136,16 @@ function step(dt) {
 const bloom = document.createElement('canvas');
 const bctx = bloom.getContext('2d');
 
-function path(ctx2, ampScale) {
-  ctx2.beginPath();
+function path(c2, ampScale) {
+  c2.beginPath();
   for (let i = 0; i < N; i++) {
     const x = (i / (N - 1)) * W;
     const yy = baseY - y[i] * ampScale;
-    if (i === 0) ctx2.moveTo(x, yy);
+    if (i === 0) c2.moveTo(x, yy);
     else {
       const px = ((i - 1) / (N - 1)) * W;
       const py = baseY - y[i - 1] * ampScale;
-      ctx2.quadraticCurveTo(px, py, (x + px) / 2, (yy + py) / 2);
+      c2.quadraticCurveTo(px, py, (x + px) / 2, (yy + py) / 2);
     }
   }
 }
@@ -139,110 +164,143 @@ function render() {
   ctx.fillStyle = '#080a0f';
   ctx.fillRect(0, 0, W, H);
 
-  afterglows = afterglows.filter(a => t - a.born < 0.9);
+  afterglows = afterglows.filter(a => t - a.born < P.afterglow);
 
-  // 背景：极淡的底部环境光
-  const wash = ctx.createLinearGradient(0, baseY - 200, 0, H);
-  wash.addColorStop(0, 'rgba(12,16,26,0)');
-  wash.addColorStop(1, `rgba(20,28,46,${0.35 + 0.25 * energy})`);
+  const wash = ctx.createLinearGradient(0, baseY - 190, 0, H);
+  wash.addColorStop(0, 'rgba(10,13,20,0)');
+  wash.addColorStop(1, `rgba(18,26,44,${0.30 + 0.22 * energy})`);
   ctx.fillStyle = wash;
-  ctx.fillRect(0, baseY - 200, W, H - baseY + 200);
+  ctx.fillRect(0, baseY - 190, W, H - baseY + 190);
 
-  const amp = 1;
-  const lit = 0.25 + 0.75 * energy;
+  const lit = (0.30 + 0.70 * energy) * P.lit;
 
-  // ⓪ 击弦点余晖：一道向上的柔光柱，快速衰减
+  // ⓪ 击弦余晖：椭圆柔光，纵向拉长，无硬边
   ctx.globalCompositeOperation = 'lighter';
   for (const a of afterglows) {
     const age = t - a.born;
-    const f = Math.pow(1 - Math.min(1, age / 0.9), 2.2);
-    const alpha = 0.34 * f * a.strength;
+    const f = Math.pow(1 - Math.min(1, age / P.afterglow), 2.2);
+    const alpha = 0.30 * f * a.strength * P.bloom;
     if (alpha < 0.004) continue;
-
     const x = a.x * W;
     const [r, g, b] = paletteAt(a.x);
-
-    // 椭圆形的柔光柱：横向窄、纵向长，没有硬边
     ctx.save();
     ctx.translate(x, baseY);
-    ctx.scale(1, 5.2);
-    const rg = ctx.createRadialGradient(0, 0, 0, 0, 0, 46);
+    ctx.scale(1, 6.0);
+    const rg = ctx.createRadialGradient(0, 0, 0, 0, 0, 50);
     rg.addColorStop(0.00, `rgba(255,255,255,${alpha})`);
-    rg.addColorStop(0.28, `rgba(${r|0},${g|0},${b|0},${alpha * 0.6})`);
+    rg.addColorStop(0.25, `rgba(${r|0},${g|0},${b|0},${alpha * 0.55})`);
     rg.addColorStop(1.00, `rgba(${r|0},${g|0},${b|0},0)`);
     ctx.fillStyle = rg;
     ctx.beginPath();
-    ctx.arc(0, 0, 46, 0, Math.PI * 2);
+    ctx.arc(0, 0, 50, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
   }
 
-  // ① bloom：低分辨率 + 模糊，负责"光的体积"
-  const bw = Math.max(64, Math.round(W * 0.3));
-  const bh = Math.max(64, Math.round(H * 0.3));
-  if (bloom.width !== bw || bloom.height !== bh) {
-    bloom.width = bw; bloom.height = bh;
+  // ① bloom
+  if (P.bloom > 0.01) {
+    const bw = Math.max(64, Math.round(W * 0.3));
+    const bh = Math.max(64, Math.round(H * 0.3));
+    if (bloom.width !== bw || bloom.height !== bh) { bloom.width = bw; bloom.height = bh; }
+    bctx.setTransform(1, 0, 0, 1, 0, 0);
+    bctx.clearRect(0, 0, bw, bh);
+    bctx.setTransform(bw / W, 0, 0, bh / H, 0, 0);
+    bctx.globalCompositeOperation = 'source-over';
+    bctx.lineCap = 'round';
+    bctx.filter = 'blur(18px)';
+    bctx.lineWidth = 13;
+    bctx.strokeStyle = makeGradient(bctx, 0.40 * lit * P.bloom);
+    path(bctx, 1); bctx.stroke();
+    bctx.filter = 'blur(7px)';
+    bctx.lineWidth = 5;
+    bctx.strokeStyle = makeGradient(bctx, 0.70 * lit * P.bloom);
+    path(bctx, 1); bctx.stroke();
+    bctx.filter = 'none';
+
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.drawImage(bloom, 0, 0, W, H);
   }
-  bctx.setTransform(1, 0, 0, 1, 0, 0);
-  bctx.clearRect(0, 0, bw, bh);
-  bctx.setTransform(bw / W, 0, 0, bh / H, 0, 0);
-  bctx.globalCompositeOperation = 'source-over';
-  bctx.lineCap = 'round';
-  bctx.filter = 'blur(18px)';
-  bctx.lineWidth = 14;
-  bctx.strokeStyle = makeGradient(bctx, 0.42 * lit);
-  path(bctx, amp);
-  bctx.stroke();
-  bctx.filter = 'blur(7px)';
-  bctx.lineWidth = 6;
-  bctx.strokeStyle = makeGradient(bctx, 0.75 * lit);
-  path(bctx, amp);
-  bctx.stroke();
-  bctx.filter = 'none';
 
+  // ② 主笔画
   ctx.globalCompositeOperation = 'lighter';
-  ctx.drawImage(bloom, 0, 0, W, H);
-
-  // ② 主笔画：柔和的彩色光带
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
-  ctx.filter = 'blur(1.5px)';
-  ctx.lineWidth = 3.4;
-  ctx.strokeStyle = makeGradient(ctx, 0.5 * lit);
-  path(ctx, amp);
-  ctx.stroke();
+  ctx.filter = 'blur(1.4px)';
+  ctx.lineWidth = 3.2;
+  ctx.strokeStyle = makeGradient(ctx, 0.45 * lit);
+  path(ctx, 1); ctx.stroke();
   ctx.filter = 'none';
 
-  // ③ 芯：极细的白热，只有波峰处最亮
+  // ③ 芯
   ctx.lineWidth = 1.05;
-  ctx.strokeStyle = makeGradient(ctx, 0.55 + 0.35 * lit);
-  path(ctx, amp);
-  ctx.stroke();
+  ctx.strokeStyle = makeGradient(ctx, 0.55 + 0.30 * lit);
+  path(ctx, 1); ctx.stroke();
 
-  // ④ 波峰高光：每个明显的峰点补一个小亮点
-  ctx.globalCompositeOperation = 'lighter';
+  // ④ 波峰高光
   for (let i = 2; i < N - 2; i++) {
     const h = Math.abs(y[i]);
-    if (h < 6) continue;
+    if (h < 9) continue;
     if (!(h > Math.abs(y[i - 1]) && h >= Math.abs(y[i + 1]))) continue;
     const x = (i / (N - 1)) * W;
     const yy = baseY - y[i];
     const [r, g, b] = paletteAt(i / (N - 1));
-    const a = Math.min(0.5, h / 140);
-    const rg = ctx.createRadialGradient(x, yy, 0, x, yy, 10 + h * 0.25);
-    rg.addColorStop(0, `rgba(255,255,255,${a * 0.9})`);
-    rg.addColorStop(0.35, `rgba(${r|0},${g|0},${b|0},${a * 0.55})`);
+    const a = Math.min(0.45, h / 160) * P.bloom;
+    const rad = 8 + h * 0.22;
+    const rg = ctx.createRadialGradient(x, yy, 0, x, yy, rad);
+    rg.addColorStop(0, `rgba(255,255,255,${a})`);
+    rg.addColorStop(0.4, `rgba(${r|0},${g|0},${b|0},${a * 0.5})`);
     rg.addColorStop(1, `rgba(${r|0},${g|0},${b|0},0)`);
     ctx.fillStyle = rg;
     ctx.beginPath();
-    ctx.arc(x, yy, 10 + h * 0.25, 0, Math.PI * 2);
+    ctx.arc(x, yy, rad, 0, Math.PI * 2);
     ctx.fill();
   }
 
   ctx.globalCompositeOperation = 'source-over';
 }
 
-/* ---------------- 主循环 ---------------- */
+/* ---------------- 面板 ---------------- */
+const inputs = {};
+
+function buildPanel() {
+  if (!panelEl) return;
+  panelEl.innerHTML = '';
+  for (const [key, label, min, max, stepv] of SCHEMA) {
+    const row = document.createElement('div');
+    row.className = 'row';
+
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = label;
+
+    const input = document.createElement('input');
+    input.type = 'range';
+    input.min = min; input.max = max; input.step = stepv;
+    input.value = P[key];
+
+    const val = document.createElement('span');
+    val.className = 'val';
+    val.textContent = Number(P[key]).toFixed(stepv < 0.01 ? 3 : 2);
+
+    input.addEventListener('input', () => {
+      P[key] = parseFloat(input.value);
+      val.textContent = Number(P[key]).toFixed(stepv < 0.01 ? 3 : 2);
+      if (key === 'rise') resize();
+    });
+
+    row.append(name, input, val);
+    panelEl.append(row);
+    inputs[key] = { input, val };
+  }
+  const reset = document.createElement('button');
+  reset.textContent = '恢复默认';
+  reset.onclick = () => { Object.assign(P, DEFAULTS); buildPanel(); resize(); };
+  panelEl.append(reset);
+}
+
+const DEFAULTS = { ...P };
+
+/* ---------------- 循环 ---------------- */
 let last = performance.now();
 let acc = 0;
 const FIXED = 1 / 120;
@@ -255,9 +313,9 @@ function frame(now) {
   render();
 
   const idle = t - lastPluck;
-  const state = idle < 0.8 ? '活跃' : idle < 3 ? '平息' : idle > 30 ? '静止' : '呼吸';
-  statusEl.textContent = `${state}   e=${energy.toFixed(2)}`;
-
+  const state = idle < 0.9 ? '拨动' : idle < 2.0 ? '回正' : '呼吸';
+  const maxAmp = Math.max(...Array.from(y, Math.abs));
+  statusEl.textContent = `${state}   e=${energy.toFixed(2)}   振幅=${maxAmp.toFixed(1)}px`;
   requestAnimationFrame(frame);
 }
 
@@ -265,13 +323,13 @@ function frame(now) {
 window.addEventListener('keydown', (e) => {
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   const x = KEY_X[e.key.toLowerCase()];
-  const at = x !== undefined ? x : 0.5 + (Math.random() - 0.5) * 0.6;
-  pluck(at, 0.7 + Math.random() * 0.3);
+  const at = x !== undefined ? x : 0.5 + (Math.random() - 0.5) * 0.55;
+  pluck(at, 0.72 + Math.random() * 0.28);
   hintEl.style.opacity = '0';
   if (e.key === ' ') e.preventDefault();
 });
 
-/* ---------------- 截图模式（给自动化用） ---------------- */
+/* ---------------- 截图模式 ---------------- */
 if (SHOT !== null) {
   resize();
   const script = [
@@ -280,19 +338,15 @@ if (SHOT !== null) {
     [0.86, 0.50, 0.85], [1.10, 0.26, 0.6], [1.22, 0.62, 0.95],
   ];
   let si = 0;
-  const total = 2.4;
   for (let time = 0; time <= SHOT + 1e-9; time += FIXED) {
-    while (si < script.length && script[si][0] <= time) {
-      pluck(script[si][1], script[si][2]);
-      si++;
-    }
+    while (si < script.length && script[si][0] <= time) { pluck(script[si][1], script[si][2]); si++; }
     step(FIXED);
   }
   render();
   document.getElementById('dump').textContent = canvas.toDataURL('image/png');
-  document.title = 'shot';
 } else {
   resize();
+  buildPanel();
   window.addEventListener('resize', resize);
   requestAnimationFrame((n) => { last = n; frame(n); });
 }
