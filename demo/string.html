@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>键盘手 · 弦</title>
+<style>
+  :root { color-scheme: dark; }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { height: 100%; background: #080a0f; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #hint {
+    position: fixed; left: 28px; bottom: 22px;
+    font: 12px/1.6 -apple-system, "PingFang SC", sans-serif;
+    color: rgba(150,162,180,0.45);
+    pointer-events: none; letter-spacing: 0.02em;
+    transition: opacity .6s;
+  }
+  #status {
+    position: fixed; left: 28px; top: 24px;
+    font: 11px/1.6 ui-monospace, "SF Mono", monospace;
+    color: rgba(120,132,150,0.5); letter-spacing: .06em;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="status"></div>
+<div id="hint">随便打个字试试 · 停手它会慢慢安静下来</div>
+<div id="dump" style="display:none"></div>
+<script src="string.js"></script>
+</body>
+</html>
