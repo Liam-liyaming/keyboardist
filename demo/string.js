@@ -25,9 +25,13 @@ const SHOT = params.has('shot') ? parseFloat(params.get('shot')) : null;
 /* ---------------- 可调参数 ---------------- */
 const P = {
   tension:    1.05,   // 张力（波速）
-  restore:    0.010,  // 回正（绷紧程度）
-  damping:    0.030,  // 阻尼（衰减速度）
-  pluck:      95,     // 单键注入强度
+  restore:    0.070,  // 回正（绷紧程度）
+  damping:    0.052,  // 阻尼（衰减速度）
+  pluck:      520,    // 单键注入强度
+  ampGain:    2.4,    // 位移的视觉放大（物理不变，看起来更明显）
+  kick:       26,     // 整弦下压幅度（px）
+  flash:      1.00,   // 击中闪光强度
+  flashLife:  0.22,   // 闪光时长（秒）
   breath:     0.10,   // 静止呼吸幅度
   breathRate: 0.55,   // 呼吸速度
   lit:        1.00,   // 整体亮度
@@ -40,7 +44,11 @@ const SCHEMA = [
   ['tension',    '张力',       0.30, 2.00, 0.01],
   ['restore',    '回正（绷紧）', 0.001, 0.040, 0.001],
   ['damping',    '阻尼',       0.005, 0.120, 0.001],
-  ['pluck',      '拨动强度',    20,   220,   1],
+  ['pluck',      '拨动强度',    40,   900,   1],
+  ['ampGain',    '幅度放大',    1.0,  8.0,   0.1],
+  ['kick',       '整弦下压',    0,    70,    1],
+  ['flash',      '击中闪光',    0,    2.0,   0.01],
+  ['flashLife',  '闪光时长',    0.06, 0.60,  0.01],
   ['breath',     '呼吸幅度',    0,    0.40,  0.01],
   ['breathRate', '呼吸速度',    0.05, 2.00,  0.01],
   ['lit',        '亮度',       0.20, 2.00,  0.01],
@@ -75,6 +83,8 @@ let energy = 0;
 let t = 0;
 let lastPluck = -99;
 let afterglows = [];
+let flashes = [];
+let kickY = 0, kickV = 0;
 
 function resize() {
   DPR = Math.min(window.devicePixelRatio || 1, 2);
@@ -95,16 +105,20 @@ KEY_X[' '] = 0.5;
 
 function pluck(at, strength) {
   const i = Math.max(2, Math.min(N - 3, Math.round(at * (N - 1))));
-  const s = strength * P.pluck / 95;
-  v[i]     += s;
-  v[i - 1] += s * 0.45;
-  v[i + 1] += s * 0.45;
-  v[i - 2] += s * 0.18;
-  v[i + 2] += s * 0.18;
+  const s = strength * P.pluck;   // px/s
+  const sigma = 2.6;
+  for (let k = -7; k <= 7; k++) {
+    const j = i + k;
+    if (j <= 0 || j >= N - 1) continue;
+    v[j] += s * Math.exp(-(k * k) / (2 * sigma * sigma));
+  }
 
   lastPluck = t;
   energy = Math.min(1, energy + 0.16 * strength);
   afterglows.push({ x: at, born: t, strength: Math.min(1, strength) });
+  flashes.push({ x: at, born: t, strength: Math.min(1, strength) });
+  if (flashes.length > 16) flashes.shift();
+  kickV -= P.kick * strength;
   if (afterglows.length > 24) afterglows.shift();
 }
 
@@ -121,8 +135,6 @@ function step(dt) {
     const lap = y[i - 1] + y[i + 1] - 2 * y[i];
     v[i] += (lap * tension - y[i] * restore) * dt * 60;
     v[i] *= 1 - damping * dt * 60;
-    // 静止时的微动态：始终存在，和打字无关
-    v[i] += Math.sin(t * P.breathRate - i * 0.045) * P.breath * dt * 60 * 0.5;
     y[i] += v[i] * dt;
 
     // 完全静止时归零，避免长时间累积出静态弯曲
@@ -130,21 +142,29 @@ function step(dt) {
   }
   y[0] = 0; y[N - 1] = 0;
   v[0] = 0; v[N - 1] = 0;
+
+  // 整弦被按下去再弹回：一个独立的弹簧，和行波无关
+  kickV += (-kickY * 420 - kickV * 16) * dt;
+  kickY += kickV * dt;
 }
 
 /* ---------------- 渲染 ---------------- */
 const bloom = document.createElement('canvas');
 const bctx = bloom.getContext('2d');
 
+function breathAt(i) {
+  return Math.sin(t * P.breathRate - i * 0.045) * P.breath * 18;
+}
+
 function path(c2, ampScale) {
   c2.beginPath();
   for (let i = 0; i < N; i++) {
     const x = (i / (N - 1)) * W;
-    const yy = baseY - y[i] * ampScale;
+    const yy = baseY + kickY - (y[i] * ampScale + breathAt(i));
     if (i === 0) c2.moveTo(x, yy);
     else {
       const px = ((i - 1) / (N - 1)) * W;
-      const py = baseY - y[i - 1] * ampScale;
+      const py = baseY + kickY - (y[i - 1] * ampScale + breathAt(i - 1));
       c2.quadraticCurveTo(px, py, (x + px) / 2, (yy + py) / 2);
     }
   }
@@ -165,6 +185,7 @@ function render() {
   ctx.fillRect(0, 0, W, H);
 
   afterglows = afterglows.filter(a => t - a.born < P.afterglow);
+  flashes = flashes.filter(a => t - a.born < P.flashLife);
 
   const wash = ctx.createLinearGradient(0, baseY - 190, 0, H);
   wash.addColorStop(0, 'rgba(10,13,20,0)');
@@ -174,7 +195,32 @@ function render() {
 
   const lit = (0.30 + 0.70 * energy) * P.lit;
 
-  // ⓪ 击弦余晖：椭圆柔光，纵向拉长，无硬边
+  // ⓪ 击中闪光：按下即亮，生命周期极短
+  for (const a of flashes) {
+    const age = t - a.born;
+    const f = Math.pow(1 - age / P.flashLife, 2.4);
+    const alpha = 0.9 * f * a.strength * P.flash;
+    if (alpha < 0.004) continue;
+    const x = a.x * W;
+    const [r, g, b] = paletteAt(a.x);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, W, baseY + kickY);
+    ctx.clip();
+    ctx.translate(x, baseY + kickY);
+    ctx.scale(1, 12);
+    const rg = ctx.createRadialGradient(0, 0, 0, 0, 0, 17);
+    rg.addColorStop(0.00, `rgba(255,255,255,${alpha})`);
+    rg.addColorStop(0.30, `rgba(${r|0},${g|0},${b|0},${alpha * 0.65})`);
+    rg.addColorStop(1.00, `rgba(${r|0},${g|0},${b|0},0)`);
+    ctx.fillStyle = rg;
+    ctx.beginPath();
+    ctx.arc(0, 0, 17, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // ⓪' 击弦余晖：椭圆柔光，纵向拉长，无硬边
   ctx.globalCompositeOperation = 'lighter';
   for (const a of afterglows) {
     const age = t - a.born;
@@ -210,11 +256,11 @@ function render() {
     bctx.filter = 'blur(18px)';
     bctx.lineWidth = 13;
     bctx.strokeStyle = makeGradient(bctx, 0.40 * lit * P.bloom);
-    path(bctx, 1); bctx.stroke();
+    path(bctx, P.ampGain); bctx.stroke();
     bctx.filter = 'blur(7px)';
     bctx.lineWidth = 5;
     bctx.strokeStyle = makeGradient(bctx, 0.70 * lit * P.bloom);
-    path(bctx, 1); bctx.stroke();
+    path(bctx, P.ampGain); bctx.stroke();
     bctx.filter = 'none';
 
     ctx.globalCompositeOperation = 'lighter';
@@ -228,13 +274,13 @@ function render() {
   ctx.filter = 'blur(1.4px)';
   ctx.lineWidth = 3.2;
   ctx.strokeStyle = makeGradient(ctx, 0.45 * lit);
-  path(ctx, 1); ctx.stroke();
+  path(ctx, P.ampGain); ctx.stroke();
   ctx.filter = 'none';
 
   // ③ 芯
   ctx.lineWidth = 1.05;
   ctx.strokeStyle = makeGradient(ctx, 0.55 + 0.30 * lit);
-  path(ctx, 1); ctx.stroke();
+  path(ctx, P.ampGain); ctx.stroke();
 
   // ④ 波峰高光
   for (let i = 2; i < N - 2; i++) {
@@ -242,7 +288,7 @@ function render() {
     if (h < 9) continue;
     if (!(h > Math.abs(y[i - 1]) && h >= Math.abs(y[i + 1]))) continue;
     const x = (i / (N - 1)) * W;
-    const yy = baseY - y[i];
+    const yy = baseY + kickY - (y[i] * P.ampGain + breathAt(i));
     const [r, g, b] = paletteAt(i / (N - 1));
     const a = Math.min(0.45, h / 160) * P.bloom;
     const rad = 8 + h * 0.22;
@@ -332,7 +378,7 @@ window.addEventListener('keydown', (e) => {
 /* ---------------- 截图模式 ---------------- */
 if (SHOT !== null) {
   resize();
-  const script = [
+  const script = params.has('single') ? [[0.05, 0.5, 1.0]] : [
     [0.15, 0.35, 0.9], [0.32, 0.42, 0.8], [0.40, 0.48, 1.0],
     [0.62, 0.30, 0.7], [0.70, 0.38, 0.9], [0.78, 0.44, 1.0],
     [0.86, 0.50, 0.85], [1.10, 0.26, 0.6], [1.22, 0.62, 0.95],
